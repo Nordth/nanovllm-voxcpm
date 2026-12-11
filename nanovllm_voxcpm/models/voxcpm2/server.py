@@ -1,9 +1,17 @@
+# Timestamp the child's own startup FIRST: the parent's SERVER_FACTORY
+# spans spawn -> init_ok, and when it ballooned to 274.27s (field job
+# 20261211_182932) the log could not split interpreter/imports from the
+# server-impl construction. Same pattern as deployment/app/main.py's _T0 —
+# _CHILD_T0 must precede the heavy imports to capture them.
+import time
+
+_CHILD_T0 = time.perf_counter()
+
 import asyncio
 import contextlib
 import io
 import os
 import threading
-import time
 import traceback
 import uuid
 from queue import Empty
@@ -198,6 +206,9 @@ class VoxCPM2ServerImpl:
 def main_loop(queue_in: mp.Queue, queue_out: mp.Queue, args, kwargs):
     import signal
 
+    # Interpreter/module cost so far — the parent's SERVER_FACTORY minus
+    # this line and the impl timing below is the pure spawn boot.
+    print(f"[child] imports: {time.perf_counter() - _CHILD_T0:.2f}s", flush=True)
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     try:
         coalesce_ms = float(os.environ.get("NANOVLLM_QUEUE_COALESCE_MS", "2"))
@@ -206,12 +217,18 @@ def main_loop(queue_in: mp.Queue, queue_out: mp.Queue, args, kwargs):
     if coalesce_ms > 0:
         coalesce_ms = min(coalesce_ms, 50.0)
 
+    t_impl = time.perf_counter()
     try:
         srv = VoxCPM2ServerImpl(*args, **kwargs)
     except Exception:
         queue_out.put({"type": "init_error", "error": traceback.format_exc()})
         return
     else:
+        print(
+            f"[child] server impl (tokenizer+engine): "
+            f"{time.perf_counter() - t_impl:.2f}s -> init_ok",
+            flush=True,
+        )
         queue_out.put({"type": "init_ok"})
 
     states = {"is_stoped": False}

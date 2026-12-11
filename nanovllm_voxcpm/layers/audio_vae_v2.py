@@ -48,36 +48,37 @@ def WNCausalTransposeConv1d(*args, **kwargs):
 
 
 def snake(x, alpha):
-    """Apply the Snake activation with layout normalization at the boundary.
+    """Snake activation — deliberately EAGER (no ``torch.compile``).
 
-    The compiled helper always receives a contiguous input, so dynamo's input-stride
-    guards (e.g. ``x.stride()[1] != x.size()[2]`` raised by the reshape) stay constant
-    across call sites. Measured before this change: 8 input stride patterns of one
-    shape produced 7 unique graphs, and the deployment service hit ``torch._dynamo``'s
-    ``recompile_limit`` (8) during startup (the #1 startup bottleneck). Normalizing
-    outside the compiled region keeps the math bit-identical: ``.contiguous()`` only
-    copies when the layout requires it, exactly as the reshape did before.
+    History, measured on the field (jobs 20261211_075443 / _153209 / _182932):
 
-    The inner helper is additionally compiled with ``dynamic=True``: the stride fix
-    removed the layout axis, but the field run then hit the SAME ``recompile_limit``
-    on the SIZE axis (``tensor 'x' size mismatch at index 1. expected 2048,
-    actual 1024`` — the model instantiates Snake1d with several channel counts, and
-    the warmup sweeps sizes faster than auto-dynamic can generalize). Symbolic sizes
-    collapse that axis to a single graph; measured on the repro: shape probe
-    2 graphs -> 1, stride probe stays 1, eager outputs unchanged.
+    * upstream shipped ``@torch.compile`` — the service hit ``torch._dynamo``'s
+      ``recompile_limit`` (8) during STARTUP: 8 input stride patterns of one
+      shape produced 7 unique graphs (``x.stride()[1] != x.size()[2]``);
+    * normalizing the layout at the boundary (contiguous wrapper, 6debff5)
+      closed the STRIDE axis — the warning moved to the SIZE axis
+      (``expected 2048, actual 1024`` — the several ``Snake1d`` channel
+      counts the model instantiates);
+    * ``dynamic=True`` (4a176c2) was deployed next and the SAME size-axis
+      warning still hit the limit in the field, even though a bare-function
+      repro collapsed to one graph — the compiled path evidently specializes
+      on something that repro did not exercise (the module call with an
+      ``nn.Parameter`` alpha under inductor).
+
+    Eager kills the whole class by construction: zero graphs, zero startup
+    cost. The runtime price is a handful of un-fused elementwise kernels per
+    VAE call (tens of µs) against ~8 × seconds of compile + inductor codegen
+    inside the runner's model stage — a bad trade for a startup-bound,
+    single-stream service. Math is the original three-liner, bit-identical to
+    every compiled variant (the repro's eager reference matched all of them).
 
     Args:
-        x: Input tensor shaped ``(batch, channels, length)``; any stride pattern.
+        x: Input tensor shaped ``(batch, channels, length)``; any layout.
         alpha: Per-channel Snake parameter shaped ``(1, channels, 1)``.
 
     Returns:
         Tensor with the same shape and dtype as ``x`` and unchanged values.
     """
-    return _snake_impl(x.contiguous(), alpha)
-
-
-@torch.compile(dynamic=True)
-def _snake_impl(x, alpha):
     shape = x.shape
     x = x.reshape(shape[0], shape[1], -1)
     x = x + (alpha + 1e-9).reciprocal() * torch.sin(alpha * x).pow(2)

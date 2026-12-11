@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import time
 
 import numpy as np
 import torch
@@ -38,8 +39,16 @@ class VoxCPM2Engine(LLMEngineBase):
 
         self.block_size = config.kvcache_block_size
         self.max_model_len = config.max_model_len
+        # Timed: the tokenizer load is the only call in the child's pre-init
+        # path that can fall back to the HUB (network) — when SERVER_FACTORY
+        # ballooned to 274.27s (field job 20261211_182932) this line had to
+        # be able to name or clear itself.
+        t_tok = time.perf_counter()
         self.tokenizer = mask_multichar_chinese_tokens(LlamaTokenizerFast.from_pretrained(config.model))
+        print(f"[child] tokenizer: {time.perf_counter() - t_tok:.2f}s", flush=True)
+        t_engine = time.perf_counter()
         super().__init__(VoxCPM2Runner, config, config.tensor_parallel_size)
+        print(f"[child] engine base: {time.perf_counter() - t_engine:.2f}s", flush=True)
 
     def register_lora(self, name: str, path: str) -> int:
         payload = load_voxcpm2_lora_checkpoint(path, tp_size=self.model_runner.world_size)
