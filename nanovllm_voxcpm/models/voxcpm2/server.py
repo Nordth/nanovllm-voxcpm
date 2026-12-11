@@ -217,6 +217,29 @@ def main_loop(queue_in: mp.Queue, queue_out: mp.Queue, args, kwargs):
     if coalesce_ms > 0:
         coalesce_ms = min(coalesce_ms, 50.0)
 
+    if os.environ.get("NANOVLLM_DEFER_MODEL", "") == "1":
+        # Deferred model load: the service boots idle (env inherited by this
+        # child) so the pipeline can fork it at job begin and only build the
+        # model once the GPU is free post-ASR. Block here, before
+        # VoxCPM2ServerImpl, until the parent asks for init; a stop arriving
+        # during the wait exits clean (nothing was built, nothing to free).
+        print("[child] waiting for warm: model load deferred (NANOVLLM_DEFER_MODEL=1)", flush=True)
+        while True:
+            cmd = queue_in.get()
+            cmd_type = cmd.get("type")
+            if cmd_type == "stop":
+                queue_out.put({"type": "response", "id": cmd.get("id", ""), "data": None})
+                return
+            if cmd_type == "init":
+                queue_out.put({"type": "response", "id": cmd.get("id", ""), "data": None})
+                break
+            # Any other command before warm: fail fast instead of hanging the
+            # caller — the client contract is warm-first.
+            queue_out.put(
+                {"type": "error", "id": cmd.get("id", ""), "error": "model not initialized; POST /warm first"}
+            )
+        print("[child] warm received: building model", flush=True)
+
     t_impl = time.perf_counter()
     try:
         srv = VoxCPM2ServerImpl(*args, **kwargs)
@@ -241,6 +264,11 @@ def main_loop(queue_in: mp.Queue, queue_out: mp.Queue, args, kwargs):
             kwargs = cmd["kwargs"]
             if method_name == "stop":
                 states["is_stoped"] = True
+                return {"type": "response", "id": opid, "data": None}
+            if method_name == "init":
+                # Idempotent warm: the deferred wait loop consumed the first
+                # init before the model was built; by the time commands reach
+                # this loop the model always exists (or was never deferred).
                 return {"type": "response", "id": opid, "data": None}
             ret = getattr(srv, method_name)(*args, **kwargs)
             return {"type": "response", "id": opid, "data": ret}
@@ -413,6 +441,15 @@ class AsyncVoxCPM2Server:
         # WorkerDiedError rather than leaving us blocked.
         await self._init_fut
 
+    async def warm(self) -> None:
+        """Build the model now if it was deferred; resolve once ready.
+
+        Idempotent: a second call (or a non-deferred service, whose child
+        answers ``init`` from the main loop) just awaits the init future.
+        """
+        await self.submit("init")
+        await self.wait_for_ready()
+
     async def encode_latents(self, wav: bytes, wav_format: str) -> bytes:
         return await self.submit("encode_latents", wav, wav_format)
 
@@ -553,6 +590,9 @@ class AsyncVoxCPM2ServerPool:
 
     async def wait_for_ready(self):
         await asyncio.gather(*[server.wait_for_ready() for server in self.servers])
+
+    async def warm(self):
+        await asyncio.gather(*[server.warm() for server in self.servers])
 
     async def stop(self):
         await asyncio.gather(*[server.stop() for server in self.servers])

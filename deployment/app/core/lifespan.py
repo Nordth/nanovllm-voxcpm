@@ -75,14 +75,21 @@ def build_lifespan(cfg: ServiceConfig, t0: float | None = None):
         app.state.ready = False
 
         try:
-            stage_start = time.perf_counter()
-            await server.wait_for_ready()
-            print(f"[startup] wait_for_ready: {time.perf_counter() - stage_start:.2f}s", flush=True)
-            if t0 is not None:
-                print(f"[startup] ready: total {time.perf_counter() - t0:.2f}s since process start", flush=True)
+            if os.environ.get("NANOVLLM_DEFER_MODEL", "") == "1":
+                # Deferred mode (set only by our client spawn): the child is
+                # parked before VoxCPM2ServerImpl, so there is nothing to wait
+                # for — POST /warm builds the model and flips ready.
+                print("[startup] model load deferred (NANOVLLM_DEFER_MODEL=1): POST /warm to build", flush=True)
+                yield
+            else:
+                stage_start = time.perf_counter()
+                await server.wait_for_ready()
+                print(f"[startup] wait_for_ready: {time.perf_counter() - stage_start:.2f}s", flush=True)
+                if t0 is not None:
+                    print(f"[startup] ready: total {time.perf_counter() - t0:.2f}s since process start", flush=True)
 
-            app.state.ready = True
-            yield
+                app.state.ready = True
+                yield
         finally:
             app.state.ready = False
             await server.stop()
