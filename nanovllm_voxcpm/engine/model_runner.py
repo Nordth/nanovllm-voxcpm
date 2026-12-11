@@ -76,6 +76,7 @@ import os
 import sys
 import pickle
 import tempfile
+import time
 import torch
 import torch.distributed as dist
 from multiprocessing.synchronize import Event
@@ -131,6 +132,16 @@ def _env_int(name: str) -> int | None:
         return int(raw_value)
     except ValueError as exc:
         raise ValueError(f"{name} must be an integer, got {raw_value!r}") from exc
+
+
+def _log_startup_stage(stage: str, started: float) -> None:
+    """Print one [startup] line for an initialization stage.
+
+    Args:
+        stage: Stage name (``model``, ``warmup``, ``cache`` or ``capture``).
+        started: ``time.perf_counter()`` taken immediately before the stage ran.
+    """
+    print(f"[startup] runner stage {stage}: {time.perf_counter() - started:.2f}s", flush=True)
 
 
 class RunnerTask(Generic[PlayloadType]):
@@ -278,11 +289,19 @@ class BaseModelRunner:
             # every eager Torch call. Scope it to initialization instead, and
             # preserve any device context the caller already owns.
             with torch.device("cuda"):
+                stage_start = time.perf_counter()
                 self.init_model(self._config.model_config, self._config.model)
+                _log_startup_stage("model", stage_start)
+                stage_start = time.perf_counter()
                 self.warmup_model()
+                _log_startup_stage("warmup", stage_start)
+                stage_start = time.perf_counter()
                 self.allocate_kv_cache()
+                _log_startup_stage("cache", stage_start)
                 if not self.enforce_eager:
+                    stage_start = time.perf_counter()
                     self.capture_cudagraph()
+                    _log_startup_stage("capture", stage_start)
         finally:
             torch.set_default_dtype(default_dtype)
 

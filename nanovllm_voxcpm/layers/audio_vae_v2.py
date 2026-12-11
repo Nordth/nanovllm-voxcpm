@@ -47,8 +47,29 @@ def WNCausalTransposeConv1d(*args, **kwargs):
     return weight_norm(CausalTransposeConv1d(*args, **kwargs))
 
 
-@torch.compile
 def snake(x, alpha):
+    """Apply the Snake activation with layout normalization at the boundary.
+
+    The compiled helper always receives a contiguous input, so dynamo's input-stride
+    guards (e.g. ``x.stride()[1] != x.size()[2]`` raised by the reshape) stay constant
+    across call sites. Measured before this change: 8 input stride patterns of one
+    shape produced 7 unique graphs, and the deployment service hit ``torch._dynamo``'s
+    ``recompile_limit`` (8) during startup (the #1 startup bottleneck). Normalizing
+    outside the compiled region keeps the math bit-identical: ``.contiguous()`` only
+    copies when the layout requires it, exactly as the reshape did before.
+
+    Args:
+        x: Input tensor shaped ``(batch, channels, length)``; any stride pattern.
+        alpha: Per-channel Snake parameter shaped ``(1, channels, 1)``.
+
+    Returns:
+        Tensor with the same shape and dtype as ``x`` and unchanged values.
+    """
+    return _snake_impl(x.contiguous(), alpha)
+
+
+@torch.compile
+def _snake_impl(x, alpha):
     shape = x.shape
     x = x.reshape(shape[0], shape[1], -1)
     x = x + (alpha + 1e-9).reciprocal() * torch.sin(alpha * x).pow(2)

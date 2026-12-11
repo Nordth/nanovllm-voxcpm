@@ -1,5 +1,13 @@
 from __future__ import annotations
 
+# E402 is expected here: _T0 must precede the heavy imports below so the lifespan
+# can report how long importing them and creating the app took.
+# ruff: noqa: E402
+
+import time
+
+_T0 = time.perf_counter()
+
 from fastapi import FastAPI
 
 from app.api.api import api_router
@@ -31,7 +39,7 @@ def create_app() -> FastAPI:
                 "description": "Text-to-speech generation (streaming MP3 or PCM).",
             },
         ],
-        lifespan=build_lifespan(cfg),
+        lifespan=build_lifespan(cfg, t0=_T0),
     )
     app.state.cfg = cfg
     install_metrics(app)
