@@ -58,6 +58,14 @@ def snake(x, alpha):
     outside the compiled region keeps the math bit-identical: ``.contiguous()`` only
     copies when the layout requires it, exactly as the reshape did before.
 
+    The inner helper is additionally compiled with ``dynamic=True``: the stride fix
+    removed the layout axis, but the field run then hit the SAME ``recompile_limit``
+    on the SIZE axis (``tensor 'x' size mismatch at index 1. expected 2048,
+    actual 1024`` — the model instantiates Snake1d with several channel counts, and
+    the warmup sweeps sizes faster than auto-dynamic can generalize). Symbolic sizes
+    collapse that axis to a single graph; measured on the repro: shape probe
+    2 graphs -> 1, stride probe stays 1, eager outputs unchanged.
+
     Args:
         x: Input tensor shaped ``(batch, channels, length)``; any stride pattern.
         alpha: Per-channel Snake parameter shaped ``(1, channels, 1)``.
@@ -68,7 +76,7 @@ def snake(x, alpha):
     return _snake_impl(x.contiguous(), alpha)
 
 
-@torch.compile
+@torch.compile(dynamic=True)
 def _snake_impl(x, alpha):
     shape = x.shape
     x = x.reshape(shape[0], shape[1], -1)
