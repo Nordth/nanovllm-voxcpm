@@ -1,11 +1,17 @@
-# Timestamp the child's own startup FIRST: the parent's SERVER_FACTORY
-# spans spawn -> init_ok, and when it ballooned to 274.27s (field job
-# 20261211_182932) the log could not split interpreter/imports from the
-# server-impl construction. Same pattern as deployment/app/main.py's _T0 —
-# _CHILD_T0 must precede the heavy imports to capture them.
+# Child-startup stamp: the parent's SERVER_FACTORY spans spawn -> init_ok,
+# and when it ballooned to 274.27s (field job 20261211_182932) the log
+# could not split interpreter/imports from the server-impl construction.
+# Same pattern as deployment/app/main.py's _T0. The stamp itself lives in
+# nanovllm_voxcpm/__init__: importing THIS module runs the whole package
+# chain (llm -> flash_attn -> torch, ~3s) before a single line here
+# executes, so a local stamp measured only the tail of the imports — field
+# jobs printed [child] imports: 0.00s.
 import time
 
-_CHILD_T0 = time.perf_counter()
+try:
+    from nanovllm_voxcpm import _CHILD_T0
+except ImportError:  # direct execution outside the package (tests)
+    _CHILD_T0 = time.perf_counter()
 
 import asyncio
 import contextlib
